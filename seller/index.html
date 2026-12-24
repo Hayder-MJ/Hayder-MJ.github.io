@@ -67,13 +67,20 @@
   </section>
 
   <section id="list" hidden>
-    <div class="row"><button id="newBtn">+ New customer</button><button id="refreshBtn">Refresh</button></div>
+    <div class="row"><button id="newBtn">+ New customer</button><button id="msgBtn">Messages</button><button id="refreshBtn">Refresh</button></div>
     <p id="listMsg" class="muted" role="status"></p>
     <div id="customers"></div>
   </section>
 
+  <section id="messages" hidden>
+    <button id="msgBackBtn">← Customers</button>
+    <p id="msgMsg" class="muted" role="status"></p>
+    <div id="msgList"></div>
+  </section>
+
   <section id="form" class="card" hidden>
     <button id="backBtn">← Customers</button>
+    <details id="activity" hidden style="margin-top:12px"><summary>Activity</summary><div id="activityList" class="muted" style="font-size:14px"></div></details>
     <label for="company">Company name (as on their quotes)</label>
     <input id="company" autocomplete="off">
     <label for="phone">Their WhatsApp number</label>
@@ -107,7 +114,7 @@
 import * as R from "./remote.js";
 
 const $ = (id) => document.getElementById(id);
-const show = (id) => { for (const s of ["login", "list", "form", "done"]) $(s).hidden = s !== id; $("lockBtn").hidden = id === "login"; };
+const show = (id) => { for (const s of ["login", "list", "messages", "form", "done"]) $(s).hidden = s !== id; $("lockBtn").hidden = id === "login"; };
 let password = null, signer = null, rows = [], start = null, months = 12, current = null, made = null, idle = null;
 // The customer's salesman code, as the list checked it: { code, ok, problem, salesman } or null.
 let codeCheck = null;
@@ -239,18 +246,67 @@ async function loadList() {
         ${c.wantsLicence ? `<span class="muted"> · ${c.users} user(s), ${c.months} month(s), ${escapeHtml(c.paidBy)}${c.code ? ", salesman code " + escapeHtml(c.code) : ""}${c.note ? ": " + escapeHtml(c.note) : ""}</span>` : ""}
       </button>`).join("") || '<p class="muted">No computers in the list yet.</p>';
     $("listMsg").textContent = `${rows.length} computer(s) · updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    loadMessages();
   } catch (e) {
     if (/password/i.test(e.message)) { lock(e.message); return; }
     $("listMsg").innerHTML = `<span class="bad">${escapeHtml(e.message)}</span>`;
   }
 }
 $("refreshBtn").onclick = loadList;
+
+// ---- Messages from customers (Help → Report a problem), newest first ----
+let msgs = [];
+const msgCount = () => { const n = msgs.filter((m) => m.unread).length; $("msgBtn").textContent = n ? `Messages (${n} new)` : "Messages"; };
+async function loadMessages() {
+  try { msgs = (await R.rpc("seller_messages", { p_password: password }) ?? []).map(R.message); msgCount(); }
+  catch { /* the button stays as it was; the messages screen shows the error */ }
+}
+$("msgBtn").onclick = async () => {
+  show("messages"); $("msgMsg").textContent = "Loading…"; $("msgList").innerHTML = "";
+  try { msgs = (await R.rpc("seller_messages", { p_password: password }) ?? []).map(R.message); }
+  catch (e) {
+    if (e.message === "Wrong password.") { lock(e.message); return; }
+    $("msgMsg").innerHTML = `<span class="bad">${escapeHtml(e.message)}</span>`; return;
+  }
+  $("msgMsg").textContent = msgs.length ? `${msgs.length} message(s)` : "";
+  $("msgList").innerHTML = msgs.map((m) => {
+    const wa = R.whatsappDigits(m.phone);
+    return `<div class="card">
+      <span class="muted">${m.unread ? '<span class="tag">● New</span> ' : ""}${escapeHtml(m.typeText)} · ${escapeHtml(R.dmyTime(m.at))}${m.version ? " · " + escapeHtml(m.version) : ""}</span>
+      <b style="display:block">${escapeHtml(m.company || "(no name)")}</b>
+      ${m.phone ? `<span class="muted ltr">${escapeHtml(m.phone)}</span>` : ""}
+      <p dir="auto" style="white-space:pre-wrap;margin:8px 0">${escapeHtml(m.text)}</p>
+      ${m.errors ? `<details><summary class="muted">Errors from the program</summary><textarea readonly>${escapeHtml(m.errors)}</textarea></details>` : ""}
+      ${wa ? `<a class="wa" style="display:block;text-align:center;text-decoration:none;border-radius:8px;padding:11px;margin-top:8px;background:#1E7B3A;color:#fff;font-weight:600" href="https://wa.me/${wa}" target="_blank" rel="noopener">Reply on WhatsApp</a>` : ""}
+    </div>`;
+  }).join("") || '<p class="muted">No messages yet.</p>';
+  // Seen here: no longer new, here and in Seller Tools (as when Seller Tools opens them).
+  for (const id of new Set(msgs.filter((m) => m.unread && m.installId).map((m) => m.installId))) {
+    try { await R.rpc("seller_messages_read", { p_password: password, p_install: id }); for (const m of msgs) if (m.installId === id) m.unread = false; } catch { /* stays new */ }
+  }
+  msgCount();
+};
+$("msgBackBtn").onclick = () => loadList();
+
+// ---- One computer's activity (installed, opened, updated, asked for a licence, ...), loaded when opened ----
+$("activity").ontoggle = async () => {
+  const c = current;
+  if (!$("activity").open || !c?.id || $("activity").dataset.for === c.id) return;
+  $("activityList").textContent = "Loading…";
+  try {
+    const list = await R.rpc("seller_events", { p_password: password, p_install: c.id }) ?? [];
+    if (current !== c) return;
+    $("activity").dataset.for = c.id;
+    $("activityList").innerHTML = list.map((e) => `<div>${escapeHtml(R.dmyTime(e.at ? new Date(e.at) : null))} · ${escapeHtml(R.eventName(e.kind))}${e.version ? ` <span class="ltr">(${escapeHtml(e.version)})</span>` : ""}</div>`).join("") || "Nothing yet.";
+  } catch (e) { if (current === c) $("activityList").innerHTML = `<span class="bad">${escapeHtml(e.message)}</span>`; }
+};
 $("customers").onclick = (e) => { const b = e.target.closest("[data-i]"); if (b) openForm(rows[+b.dataset.i]); };
 $("newBtn").onclick = () => openForm(null);
 $("backBtn").onclick = $("againBtn").onclick = () => { made = null; loadList(); };
 
 function openForm(c) {
   current = c; made = null;
+  $("activity").hidden = !c?.id; $("activity").open = false; delete $("activity").dataset.for; $("activityList").textContent = "";
   $("company").value = c?.company ?? ""; $("phone").value = c?.phone ?? ""; $("users").value = c?.users ?? 3; $("paidBy").value = c?.paidBy ?? "Cash";
   $("receipt").checked = true;
   const p = R.renewalPeriod(R.today(), c?.licenceEnd ?? null, c?.months ?? 12);

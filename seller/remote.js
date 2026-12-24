@@ -202,6 +202,28 @@ export const sixDigits = (text) => {
   return d.length === 6 ? d : "";
 };
 
+/** An event's name, as Seller Tools shows it (CustomerList.EventName). */
+export const eventName = (kind) => ({ installed: "Installed", opened: "Opened", updated: "Updated", licence_requested: "Asked for a licence",
+  key_activated: "Entered a key", message: "Sent a message" })[kind] ?? String(kind ?? "");
+
+/** Local date and time as dd/MM/yyyy HH:mm. */
+export const dmyTime = (d) => d instanceof Date && !isNaN(d)
+  ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+  : "";
+
+/** One message from Help → Report a problem, as Seller Tools reads it (MessageRow.From). */
+export function message(row) {
+  const m = row?.message && typeof row.message === "object" ? row.message : {};
+  const str = (v) => typeof v === "string" ? v : "";
+  const type = str(m.type);
+  return {
+    at: row?.at ? new Date(row.at) : null, installId: str(row?.install_id), company: str(row?.company),
+    phone: str(m.phone).trim() || str(row?.phone),   // the number written in the message first: the one to answer on
+    type, typeText: ({ problem: "Problem", idea: "Idea", question: "Question" })[type] ?? type,
+    text: str(m.text).replace(/\r/g, ""), errors: str(m.errors).replace(/\r/g, ""), version: str(row?.version), unread: row?.unread === true,
+  };
+}
+
 /** One computer in the list, with what Seller Tools shows for it. */
 export function customer(row, now = today()) {
   const trialStart = parseDay(row.trial_start), licenceEnd = parseDay(row.licence_until);
