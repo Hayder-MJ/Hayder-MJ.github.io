@@ -42,6 +42,37 @@ export async function unlockKey(blob, passphrase) {
   return subtle.importKey("pkcs8", pkcs8, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
 }
 
+// ---- Remember on this phone (Face ID) ----
+// A passkey's PRF output (given by the phone only after Face ID) locks the two passwords kept on the phone.
+// Without Face ID the saved copy can't be opened; the passwords themselves are never stored in the clear.
+export const REMEMBER_PRF_SALT = enc.encode("Solar Sizer seller tools: remember on this phone, v1");
+
+async function prfKey(prf, salt) {
+  const base = await subtle.importKey("raw", prf, "HKDF", false, ["deriveKey"]);
+  return subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: enc.encode("seller-remember") }, base,
+    { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+
+/** Locks { pw, pass } with the passkey's PRF output (32 bytes). */
+export async function sealSecrets(prf, secrets) {
+  if (!prf || new Uint8Array(prf).length < 32) throw new Error("Face ID gave no secret.");
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const data = await subtle.encrypt({ name: "AES-GCM", iv }, await prfKey(prf, salt), enc.encode(JSON.stringify({ pw: secrets.pw, pass: secrets.pass })));
+  return { v: 1, salt: b64(salt), iv: b64(iv), data: b64(data) };
+}
+
+/** Opens what sealSecrets locked. Throws "not opened" when the PRF output doesn't match. */
+export async function openSecrets(prf, sealed) {
+  if (!sealed || sealed.v !== 1) throw new Error("not opened");
+  let plain;
+  try { plain = await subtle.decrypt({ name: "AES-GCM", iv: unb64(sealed.iv) }, await prfKey(prf, unb64(sealed.salt)), unb64(sealed.data)); }
+  catch { throw new Error("not opened"); }
+  const o = JSON.parse(new TextDecoder().decode(plain));
+  if (typeof o.pw !== "string" || typeof o.pass !== "string") throw new Error("not opened");
+  return o;
+}
+
 const isoDay = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 const dmy = (d) => `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${d.getUTCFullYear()}`;
 export { isoDay, dmy };

@@ -50,12 +50,19 @@
 
   <section id="login" class="card">
     <b>Open with your passwords</b>
-    <p class="muted">Your customer list password, then the phone passphrase you chose in Seller Tools → Customers → Phone. Nothing is saved on this phone.</p>
+    <div id="faceBox" hidden>
+      <button id="faceBtn" class="primary">Open with Face ID</button>
+      <p class="muted" style="text-align:center"><button id="forgetBtn" style="border:0;background:none;color:var(--accent);padding:6px">Forget this phone</button></p>
+    </div>
+    <div id="pwBox">
+    <p class="muted">Your customer list password, then the phone passphrase you chose in Seller Tools → Customers → Phone.</p>
     <label for="pw">Customer list password</label>
     <input id="pw" type="password" autocomplete="current-password">
     <label for="pass">Phone passphrase</label>
     <input id="pass" type="password" autocomplete="off">
+    <label id="rememberRow" style="display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px" hidden><input id="remember" type="checkbox" style="width:auto"> Remember on this phone (open with Face ID)</label>
     <button id="openBtn" class="primary">Open</button>
+    </div>
     <p id="loginMsg" class="muted" role="status"></p>
   </section>
 
@@ -110,7 +117,7 @@ const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } ca
 function lock(message = "") {
   password = null; signer = null; rows = []; made = null;
   $("pw").value = ""; $("pass").value = ""; $("keyBox").value = "";
-  $("loginMsg").textContent = message; show("login");
+  $("loginMsg").textContent = message; show("login"); showLogin();
 }
 // Locks by itself after 10 minutes without a tap, and when the page is left in the background.
 function touch() { clearTimeout(idle); if (signer) idle = setTimeout(() => lock("Locked after 10 minutes."), 600000); }
@@ -118,23 +125,102 @@ for (const ev of ["click", "input", "touchstart"]) document.addEventListener(ev,
 document.addEventListener("visibilitychange", () => { if (document.hidden && signer) setTimeout(() => { if (document.hidden && signer) lock("Locked while the page was in the background."); }, 120000); });
 $("lockBtn").onclick = () => lock("Locked.");
 
-$("openBtn").onclick = async () => {
-  const pw = $("pw").value, pass = $("pass").value;
-  if (!pw || !pass) { $("loginMsg").textContent = "Enter both."; return; }
-  $("openBtn").disabled = true; $("loginMsg").textContent = "Opening…";
+// Opens the list with both secrets. Returns "ok", "wrong" (a password or the passphrase was refused) or "error".
+async function openWith(pw, pass) {
+  $("loginMsg").textContent = "Opening…";
   try {
     const { locked } = await R.rpc("seller_phone_key", { p_password: pw });
     $("loginMsg").textContent = "Unlocking the key…";
     let key;
     try { key = await R.unlockKey(locked, pass); }
-    catch (e) { throw new Error(e.message === "wrong passphrase" ? "Wrong phone passphrase." : e.message); }
+    catch (e) { throw Object.assign(new Error(e.message === "wrong passphrase" ? "Wrong phone passphrase." : e.message), { wrong: e.message === "wrong passphrase" }); }
     if (locked.public !== R.PUBLIC_KEY) throw new Error("This key isn't the one Solar Sizer trusts. Turn the phone on again in Seller Tools.");
     password = pw; signer = key; touch();
     $("pw").value = ""; $("pass").value = "";
     await loadList();
-  } catch (e) { $("loginMsg").innerHTML = `<span class="bad">${escapeHtml(e.message)}</span>`; }
-  finally { $("openBtn").disabled = false; }
+    return "ok";
+  } catch (e) {
+    $("loginMsg").innerHTML = `<span class="bad">${escapeHtml(e.message)}</span>`;
+    return e.wrong || e.message === "Wrong password." ? "wrong" : "error";   // not the 15-minute lock: that passes
+  }
+}
+
+$("openBtn").onclick = async () => {
+  const pw = $("pw").value, pass = $("pass").value;
+  if (!pw || !pass) { $("loginMsg").textContent = "Enter both."; return; }
+  const wantRemember = $("remember").checked;
+  $("openBtn").disabled = true;
+  try {
+    if (await openWith(pw, pass) === "ok" && wantRemember) await remember(pw, pass);
+  } finally { $("openBtn").disabled = false; }
 };
+
+// ---- Remember on this phone: a passkey (Face ID) whose PRF secret locks the two passwords kept here ----
+const REMEMBER = "seller.remember";
+const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+const remembered = () => { try { const r = JSON.parse(store.get(REMEMBER, "null")); return r && r.id && r.sealed ? r : null; } catch { return null; } };
+const canRemember = () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+
+function showLogin() {
+  const r = remembered();
+  $("faceBox").hidden = !r;
+  $("pwBox").hidden = !!r;
+  $("rememberRow").hidden = !canRemember();
+}
+
+async function prfFrom(id) {
+  const cred = await navigator.credentials.get({ publicKey: {
+    challenge: random(32), rpId: location.hostname, userVerification: "required", timeout: 60000,
+    allowCredentials: [{ type: "public-key", id: R.unb64(id.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(id.length / 4) * 4, "=")) }],
+    extensions: { prf: { eval: { first: R.REMEMBER_PRF_SALT } } },
+  } });
+  const out = cred?.getClientExtensionResults?.().prf?.results?.first;
+  if (!out) throw new Error("This phone's Face ID can't lock the passwords (it needs iOS 18 or newer).");
+  return new Uint8Array(out);
+}
+
+async function remember(pw, pass) {
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: random(32), rp: { name: "Seller Tools", id: location.hostname },
+      user: { id: random(16), name: "Seller Tools", displayName: "Seller Tools (phone)" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+      authenticatorSelection: { residentKey: "preferred", userVerification: "required" }, timeout: 60000,
+      extensions: { prf: { eval: { first: R.REMEMBER_PRF_SALT } } },
+    } });
+    const id = R.b64url(cred.rawId);
+    let out = cred.getClientExtensionResults?.().prf?.results?.first;
+    out = out ? new Uint8Array(out) : await prfFrom(id);   // some phones give the secret only when the passkey is used
+    store.set(REMEMBER, JSON.stringify({ id, sealed: await R.sealSecrets(out, { pw, pass }) }));
+    $("listMsg").textContent = "✓ Remembered: next time open with Face ID.";
+  } catch (e) {
+    $("listMsg").innerHTML = `<span class="bad">${escapeHtml(e.name === "NotAllowedError" ? "Not remembered (Face ID was cancelled)." : "Not remembered: " + e.message)}</span>`;
+  }
+}
+
+function forget(message) {
+  try { localStorage.removeItem(REMEMBER); } catch {}
+  showLogin();
+  $("loginMsg").textContent = message;
+}
+
+$("faceBtn").onclick = async () => {
+  const r = remembered();
+  if (!r) { showLogin(); return; }
+  $("faceBtn").disabled = true;
+  try {
+    let secrets;
+    try { secrets = await R.openSecrets(await prfFrom(r.id), r.sealed); }
+    catch (e) {
+      if (e.name === "NotAllowedError") { $("loginMsg").textContent = "Face ID was cancelled."; return; }
+      if (e.message === "not opened") { forget("The saved passwords can't be opened. Type them again."); return; }
+      $("loginMsg").innerHTML = `<span class="bad">${escapeHtml(e.message)}</span>`; return;
+    }
+    if (await openWith(secrets.pw, secrets.pass) === "wrong") forget("A password was changed in Seller Tools. Type both again (and tick Remember).");
+  } finally { $("faceBtn").disabled = false; }
+};
+$("forgetBtn").onclick = () => forget("Forgotten. The passkey stays in Settings → Passwords; you can delete it there.");
+showLogin();
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
