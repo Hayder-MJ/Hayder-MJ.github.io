@@ -111,7 +111,7 @@
 
 </main>
 <script type="module">
-import * as R from "./remote.js";
+import * as R from "./remote.js?v=2026-12-24c";   // change v with every remote.js change: Safari keeps old copies
 
 const $ = (id) => document.getElementById(id);
 const show = (id) => { for (const s of ["login", "list", "messages", "form", "done"]) $(s).hidden = s !== id; $("lockBtn").hidden = id === "login"; };

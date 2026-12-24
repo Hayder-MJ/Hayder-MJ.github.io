@@ -3,6 +3,8 @@
 // (AES-256-GCM, key from the phone passphrase by PBKDF2-SHA256) from the seller's own customer list, and is
 // unlocked only here, in memory. Seller Tools on the PC (LicenseMaker/RemoteKey.cs) locks it the same way.
 
+// Bump with every change to this file, and the same value in index.html's import (Safari keeps old copies).
+export const VERSION = "2026-12-24c";
 export const LIST_URL = "https://anbmbwdloixibhcwvvav.supabase.co";
 export const LIST_KEY = "sb_publishable_s5MQwqyzNjuGwtPQ2hmzdw_RKJndbLd";
 export const SELLER_WHATSAPP = "+964 784 373 1036";
